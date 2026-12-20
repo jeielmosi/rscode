@@ -549,6 +549,7 @@ struct PreparedWindow {
     screenshot_input: String,
     export_default_keybindings: Option<PathBuf>,
     backup_folder: Option<PathBuf>,
+    empty_window: Option<String>,
     cli_profile: CliProfile,
     native_title_bar: Option<bool>,
     args: Vec<String>,
@@ -607,9 +608,16 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
     proposed_api.update_enabled_api_proposals(&mut extensions);
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     perf::mark("code/willInitStorage");
+    // windowsMainService.ts `openInBrowserWindow`: an empty window's backup folder is known before it loads, and
+    // workspace.ts `toWorkspaceIdentifier` makes its name the id of the window's workspace storage; an extension
+    // development window, which has no backups, keeps the fixed `ext-dev` one.
+    let empty_window = workspace.is_none().then(|| match development {
+        Some(_) => "ext-dev".to_owned(),
+        None => workbench::empty_window_backup_folder(&user_data, backup_folder.as_deref(), &workbench::backup_folders_in_use(cx)),
+    });
     let storage = match extension_tests {
         true => MainThreadStorage::in_memory(),
-        false => MainThreadStorage::open(&SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() }, &profile.current.global_storage_home)?,
+        false => MainThreadStorage::open(&SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() }, &profile.current.global_storage_home, empty_window.as_deref())?,
     };
     let application_storage = match extension_tests || profile.current.is_default {
         true => storage.profile.clone(),
@@ -704,6 +712,7 @@ fn prepare_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<(Prepa
         screenshot_input,
         export_default_keybindings,
         backup_folder,
+        empty_window,
         cli_profile,
         native_title_bar,
         args,
@@ -777,7 +786,8 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         screenshot_keys,
         screenshot_input,
         export_default_keybindings,
-        backup_folder,
+        backup_folder: _,
+        empty_window,
         cli_profile,
         native_title_bar,
         args,
@@ -880,6 +890,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     workbench.watch_comment_reply_blur(window, cx);
     workbench.show_trust_modal_on_start(window, cx);
     workbench.restore_notebook_editors(window, cx);
+    let backup_folder = empty_window.map(|folder| user_data.join("Backups").join(folder));
     workbench.start_backups(&user_data, backup_folder, window, cx);
     perf::mark("code/willRestoreEditors");
     let resolver_cache = workbench.take_editor_resolver_cache();
